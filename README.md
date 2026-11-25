@@ -30,7 +30,7 @@ about 16 MB of its own memory on Home and 12 MB while another app is in front.
 - **Features menu** (top bar, or the remote's Menu key), in three parts:
   - *Home screen*: the home style, the apps order (yours, or recently used first) and hidden apps.
   - *TV*: an app to open when the TV turns on (or the last one used), a sleep timer (15 minutes to
-    2 hours) and memory: how much is in use, with a bar; choose it to close background apps.
+    2 hours) and memory: how much is in use, with a bar; choose it to close the recent and background apps.
   - *Background apps*: switch apps such as Chromecast, screen mirroring or TV Guard on and off.
   - *Luno*: the version you have; choose it to check for an update and install it now.
 - **Network name** shown without turning Location on (Android 11 or later), and a **Bluetooth**

@@ -1961,7 +1961,11 @@ public class MainActivity extends Activity {
         return mi.availMem;
     }
 
-    /** Closes the apps running in the background (through the TV's adb), then shows what that freed. */
+    /**
+     * Closes the recent apps (removes their tasks, which also ends their processes) and the apps
+     * idling in the background, through the TV's adb, then shows what that freed. Apps playing or
+     * casting (a foreground service) keep running.
+     */
     private void freeMemory(TextView row) {
         if (row.getTag() == Boolean.TRUE) return;
         row.setTag(Boolean.TRUE);
@@ -1969,21 +1973,63 @@ public class MainActivity extends Activity {
         long before = availMem();
         new Thread(() -> {
             String err = null;
+            int closed = 0;
             try {
-                LocalAdb.shell(this, "am kill-all");
+                List<String> stacks = recentStacks(LocalAdb.shell(this, "am stack list"));
+                closed = stacks.size();
+                StringBuilder cmd = new StringBuilder();
+                for (String id : stacks) cmd.append("am stack remove ").append(id).append("; ");
+                LocalAdb.shell(this, cmd.append("am kill-all").toString());
                 Thread.sleep(800); // let the system count the freed memory
             } catch (Exception e) {
                 err = "Allow debugging on the TV, then try again";
             }
             String message = err;
+            int apps = closed;
             runOnUiThread(() -> {
                 row.setTag(null);
                 long freed = (availMem() - before) / (1024 * 1024);
                 if (memBar != null) memBar.set(memoryUsed());
+                // The result takes the place of "1.2 of 2.0 GB" so it fits; the bar still shows that.
+                String closedApps = "closed " + apps + (apps == 1 ? " app" : " apps");
+                String result = freed > 0 ? "freed " + freed + " MB" + (apps > 0 ? ", " + closedApps : "")
+                        : apps > 0 ? closedApps : null;
                 row.setText(message != null ? "Memory  ·  " + message
-                        : memoryText(freed > 0 ? "freed " + freed + " MB" : "nothing to free"));
+                        : result != null ? "Memory  ·  " + result : memoryText("nothing to free"));
             });
         }, "free-memory").start();
+    }
+
+    private static final Pattern STACK_ID =
+            Pattern.compile("^\\s*(?:Stack|RootTask) id=(\\d+)");
+    private static final Pattern TASK_PKG =
+            Pattern.compile("^\\s*taskId=\\d+: ([^/\\s]+)/");
+
+    /**
+     * The stacks (root tasks) in "am stack list" that hold other apps' tasks: what the recent apps
+     * are. Leaves out the one holding Luno, the home screen. "Stack id=" up to Android 11,
+     * "RootTask id=" after.
+     */
+    private List<String> recentStacks(String list) {
+        List<String> ids = new ArrayList<>();
+        String id = null;
+        boolean hasTask = false, isHome = false;
+        for (String line : list.split("\n")) {
+            Matcher m = STACK_ID.matcher(line);
+            if (m.find()) {
+                if (id != null && hasTask && !isHome) ids.add(id);
+                id = m.group(1);
+                hasTask = isHome = false;
+                continue;
+            }
+            m = TASK_PKG.matcher(line);
+            if (m.find()) {
+                hasTask = true;
+                if (m.group(1).equals(getPackageName())) isHome = true;
+            }
+        }
+        if (id != null && hasTask && !isHome) ids.add(id);
+        return ids;
     }
 
     // ---------------------------------------------------------------- bluetooth
