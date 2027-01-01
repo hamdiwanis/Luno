@@ -6,6 +6,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Turns the TV off after a set time (Features > Sleep timer). An alarm wakes this receiver, which
@@ -26,27 +30,35 @@ public final class SleepTimer extends BroadcastReceiver {
         AlarmManager am = c.getSystemService(AlarmManager.class);
         am.cancel(alarm(c));
         if (minutes <= 0) {
-            prefs(c).edit().remove("at").apply();
+            prefs(c).edit().remove("end").apply();
             return;
         }
-        long at = System.currentTimeMillis() + minutes * 60_000L;
-        am.setExact(AlarmManager.RTC, at, alarm(c));
-        prefs(c).edit().putLong("at", at).apply();
+        // Not the clock's time: that can jump, as when the TV gets the right time after turning on.
+        long end = SystemClock.elapsedRealtime() + minutes * 60_000L;
+        am.setExact(AlarmManager.ELAPSED_REALTIME, end, alarm(c));
+        prefs(c).edit().putLong("end", end).putLong("set", SystemClock.uptimeMillis()).apply();
     }
 
     /** Whole minutes left (rounded up), or 0 when the timer is off. */
     static int minutesLeft(Context c) {
-        long left = prefs(c).getLong("at", 0) - System.currentTimeMillis();
+        long left = prefs(c).getLong("end", 0) - SystemClock.elapsedRealtime();
         return left <= 0 ? 0 : (int) ((left + 59_999) / 60_000);
     }
 
     @Override
     public void onReceive(Context c, Intent i) {
-        prefs(c).edit().remove("at").apply();
+        long set = prefs(c).getLong("set", Long.MAX_VALUE); // none: set by an older Luno
+        prefs(c).edit().remove("end").apply();
         PendingResult result = goAsync();
         Context app = c.getApplicationContext();
         new Thread(() -> {
-            try { LocalAdb.background(app, "input keyevent KEYCODE_SLEEP", false); } catch (Exception ignored) { }
+            try {
+                // Turned off by hand since, while Luno wasn't running to cancel this: leave it on now.
+                Matcher off = Pattern.compile("mLast\\w*SleepTime=(\\d+)").matcher(LocalAdb.background(app, "dumpsys power", false));
+                if (!off.find() || Long.parseLong(off.group(1)) < set) {
+                    LocalAdb.background(app, "input keyevent KEYCODE_SLEEP", false);
+                }
+            } catch (Exception ignored) { }
             result.finish();
         }, "sleep").start();
     }

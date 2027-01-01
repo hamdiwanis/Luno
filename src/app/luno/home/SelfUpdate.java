@@ -25,12 +25,13 @@ import java.util.regex.Pattern;
 /**
  * Luno's own updates, from the latest GitHub release, installed with no prompt through the TV's
  * adb (as the Features switches are). Checked when another app comes in front, at most every six
- * hours, so Home restarting with the new version is never on screen. That check does nothing unless
- * network debugging already trusts Luno, and never asks; Features > Luno does ask.
+ * hours (half an hour after one that failed), so Home restarting with the new version is never on
+ * screen. That check does nothing unless network debugging already trusts Luno, and never asks;
+ * Features > Luno does ask.
  */
 final class SelfUpdate {
     private static final String LATEST = "https://api.github.com/repos/hamdiwanis/Luno/releases/latest";
-    private static final long EVERY_MS = 6 * 60 * 60 * 1000L;
+    private static final long EVERY_MS = 6 * 60 * 60 * 1000L, RETRY_MS = 30 * 60 * 1000L;
     private static boolean running;
     /** Who hears the running check's steps, and the last one. */
     private static Consumer<String> listener;
@@ -91,13 +92,21 @@ final class SelfUpdate {
             } catch (AdbNotAllowed e) {
                 report("Allow debugging on the TV");
             } catch (Exception e) {
-                // Offline, GitHub busy: the automatic check tries again later.
+                // Offline (the TV just turned on), GitHub busy: the automatic check tries again sooner.
+                retrySooner(ctx);
                 report("Couldn't check, try again later");
             } finally {
                 done();
             }
         }, "luno-update").start();
     }
+
+    private static void retrySooner(Context ctx) {
+        ctx.getSharedPreferences("self_update", Context.MODE_PRIVATE).edit()
+                .putLong("checked", System.currentTimeMillis() - EVERY_MS + RETRY_MS).apply();
+    }
+
+    private static synchronized boolean automatic() { return listener == null; }
 
     private static final class AdbNotAllowed extends Exception { }
 
@@ -147,6 +156,10 @@ final class SelfUpdate {
             PackageInfo info = ctx.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
             if (info == null || !ctx.getPackageName().equals(info.packageName)
                     || info.getLongVersionCode() <= self.getLongVersionCode()) return "Up to date";
+            if (automatic() && MainActivity.onScreen) { // back on Home meanwhile: not under the user's eyes
+                retrySooner(ctx);
+                return "Choose again to install " + next;
+            }
             report("Installing " + next + "…");
             // Android checks the signature matches the installed Luno. Replacing Luno ends this
             // process; Home comes back as the new version.

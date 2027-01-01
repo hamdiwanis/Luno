@@ -100,6 +100,8 @@ public class MainActivity extends Activity {
     private boolean ssidBusy;
     /** Home is on screen: what it does through adb may make the TV ask to allow it. */
     private boolean showing;
+    /** Home can be seen, even under a system prompt: Luno doesn't update itself now. */
+    static volatile boolean onScreen;
     private long processLimitAt;
     private Updates updates;
     /** Updates.version() when the cards of new installs were last laid out. */
@@ -198,7 +200,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        showing = true;
+        showing = onScreen = true;
         IntentFilter tf = new IntentFilter(Intent.ACTION_TIME_TICK);
         tf.addAction(Intent.ACTION_TIME_CHANGED);
         tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -244,6 +246,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        onScreen = false;
         endMove();
         releasePhoto();
         hideGlow();
@@ -278,6 +281,10 @@ public class MainActivity extends Activity {
         closeMenus();
         endMove();
         if (!listMode && sheet.getVisibility() == View.VISIBLE) closeSheet(false);
+        if (reorder) { // the app just used comes first now
+            reorder = false;
+            buildApps();
+        }
         focusDock(0);
     }
 
@@ -1267,6 +1274,10 @@ public class MainActivity extends Activity {
 
     private void scrollSheetTo(View tileBox) {
         View row = (View) tileBox.getParent();
+        if (row.getHeight() == 0) { // the grid was just rebuilt: once it's laid out
+            sheetScroll.post(() -> { if (row.getHeight() > 0 && tileBox.hasFocus()) scrollSheetTo(tileBox); });
+            return;
+        }
         // Apps list: scroll only as far as needed to show the row whole; sheet: row near the top.
         int target = listMode ? row.getBottom() + dp(40) - sheetScroll.getHeight() : row.getTop() - dp(40);
         sheetScroll.smoothScrollTo(0, Math.max(0, target));
@@ -1763,7 +1774,21 @@ public class MainActivity extends Activity {
         PackageManager pm = getPackageManager();
         Intent i = pm.getLeanbackLaunchIntentForPackage(p);
         if (i == null) i = pm.getLaunchIntentForPackage(p);
-        if (i != null) launch(i);
+        if (i == null) return;
+        if (onScreen) {
+            launch(i);
+            return;
+        }
+        // The TV turned on with another app in front: Android 10 and 11 drop what Home opens then,
+        // without an error, but not what the TV's own adb opens.
+        Intent app = i;
+        new Thread(() -> {
+            try {
+                LocalAdb.background(this, "am start '" + app.toUri(Intent.URI_INTENT_SCHEME) + "'", false);
+            } catch (Exception e) {
+                runOnUiThread(() -> launch(app));
+            }
+        }, "power-on").start();
     }
 
     /** An app opened from Luno: remembered for "Last used app" and the recent-first order. */
@@ -2116,9 +2141,11 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "The dock is full: remove an app from it first", Toast.LENGTH_LONG).show();
             return;
         }
-        List<String> list = new ArrayList<>(Arrays.asList(dockApps));
-        list.remove(pkg);
+        // The dock as it is, then those not on the TV: installing one later doesn't push yours out.
+        List<String> list = new ArrayList<>();
+        for (View t : dockTiles) list.add(((App) t.getTag()).pkg);
         list.add(pkg);
+        for (String p : dockApps) if (!list.contains(p)) list.add(p);
         dockApps = list.toArray(new String[0]);
         saveDock();
         closeSheet(false);
