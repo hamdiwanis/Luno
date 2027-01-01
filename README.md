@@ -37,9 +37,10 @@ about 16 MB of its own memory on Home and 12 MB while another app is in front.
   device's name while one is connected.
 - **Background limit**: keeps Android's cached-app limit (1 by default) set, as Google's flag sync
   wipes it (Android 10 or later).
-- **Updates itself**: when you open another app, at most every six hours, Luno checks the latest
-  release here and installs it with no prompt (the APK must match the SHA-256 in the release notes).
-  Home comes back as the new version the next time you open it. Features > Luno checks right away.
+- **Updates itself**: when you open another app, at most every six hours (sooner if it couldn't
+  check), Luno checks the latest release here and installs it with no prompt (the APK must match the
+  SHA-256 in the release notes). Home comes back as the new version the next time you open it.
+  Features > Luno checks right away.
 
 The Features menu, network name, sleep timer, background limit and updates use the TV's own adb (network debugging on
 `127.0.0.1:5555`). The first time, the TV asks "Allow USB debugging?" for Luno's key: tick

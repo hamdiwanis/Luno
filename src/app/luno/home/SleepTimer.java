@@ -45,19 +45,31 @@ public final class SleepTimer extends BroadcastReceiver {
         return left <= 0 ? 0 : (int) ((left + 59_999) / 60_000);
     }
 
+    /** Home starts: a timer the TV was turned off under, while Luno wasn't running, is over. */
+    static void cancelIfTurnedOff(Context c) {
+        if (minutesLeft(c) == 0) return;
+        Context app = c.getApplicationContext();
+        new Thread(() -> {
+            try { if (turnedOffSince(app)) set(app, 0); } catch (Exception ignored) { }
+        }, "sleep-check").start();
+    }
+
+    /** The TV was turned off after the timer was set. */
+    private static boolean turnedOffSince(Context app) throws Exception {
+        Matcher off = Pattern.compile("mLast\\w*SleepTime=(\\d+)").matcher(LocalAdb.background(app, "dumpsys power", false));
+        long set = prefs(app).getLong("set", Long.MAX_VALUE); // none: set by an older Luno
+        return off.find() && Long.parseLong(off.group(1)) >= set;
+    }
+
     @Override
     public void onReceive(Context c, Intent i) {
-        long set = prefs(c).getLong("set", Long.MAX_VALUE); // none: set by an older Luno
         prefs(c).edit().remove("end").apply();
         PendingResult result = goAsync();
         Context app = c.getApplicationContext();
         new Thread(() -> {
             try {
                 // Turned off by hand since, while Luno wasn't running to cancel this: leave it on now.
-                Matcher off = Pattern.compile("mLast\\w*SleepTime=(\\d+)").matcher(LocalAdb.background(app, "dumpsys power", false));
-                if (!off.find() || Long.parseLong(off.group(1)) < set) {
-                    LocalAdb.background(app, "input keyevent KEYCODE_SLEEP", false);
-                }
+                if (!turnedOffSince(app)) LocalAdb.background(app, "input keyevent KEYCODE_SLEEP", false);
             } catch (Exception ignored) { }
             result.finish();
         }, "sleep").start();

@@ -191,7 +191,7 @@ public class MainActivity extends Activity {
             getPreferences(MODE_PRIVATE).edit().putInt("boot", boot).apply();
             SleepTimer.set(this, 0); // its alarm went with the restart
             if (SystemClock.elapsedRealtime() < 90_000L) handler.postDelayed(powerOnTask, 2000);
-        }
+        } else SleepTimer.cancelIfTurnedOff(this);
         watchNetwork();
         listMode = getPreferences(MODE_PRIVATE).getBoolean("list", false);
         applyMode();
@@ -636,6 +636,7 @@ public class MainActivity extends Activity {
 
         dock.setVisibility(listMode || dockTiles.isEmpty() ? View.GONE : View.VISIBLE);
         if (dockTiles.isEmpty()) alignTopBar(); // else when the dock is laid out
+        if (getPreferences(MODE_PRIVATE).contains("dock")) keepDock();
 
         if (listMode) {
             // Everything in one list: the saved order, else the dock first and then the rest.
@@ -1085,7 +1086,8 @@ public class MainActivity extends Activity {
 
     /** Lights the background behind the focused banner in its colour; crossfades on each move. */
     private void showGlow(View card, App app) {
-        if (app.pkg.equals(glowPkg)) return;
+        // Not while another app is in front (the list was rebuilt): onResume lights it.
+        if (!onScreen || app.pkg.equals(glowPkg)) return;
         glowPkg = app.pkg;
         // Wait until focus rests: moving quickly across tiles glides to the final colour instead of
         // starting (and cutting) a fade for every tile passed on the way.
@@ -1780,11 +1782,13 @@ public class MainActivity extends Activity {
             return;
         }
         // The TV turned on with another app in front: Android 10 and 11 drop what Home opens then,
-        // without an error, but not what the TV's own adb opens.
+        // without an error, but not what the TV's own adb opens. Not if it's that app already: some
+        // would start over.
         Intent app = i;
+        String unlessInFront = "dumpsys activity activities | grep ResumedActivity | grep -qF ' " + p + "/' || ";
         new Thread(() -> {
             try {
-                LocalAdb.background(this, "am start '" + app.toUri(Intent.URI_INTENT_SCHEME) + "'", false);
+                LocalAdb.background(this, unlessInFront + "am start '" + app.toUri(Intent.URI_INTENT_SCHEME) + "'", false);
             } catch (Exception e) {
                 runOnUiThread(() -> launch(app));
             }
@@ -1846,6 +1850,7 @@ public class MainActivity extends Activity {
 
     private void hideApp(String pkg, boolean fromDock) {
         int at = fromDock ? shownIndex(pkg) : sheetIndex(pkg);
+        if (fromDock) keepDock();
         userHidden.add(pkg);
         saveHidden();
         buildApps();
@@ -2126,7 +2131,25 @@ public class MainActivity extends Activity {
         if (sheetHint != null) sheetHint.setVisibility(View.GONE);
     }
 
+    /**
+     * A full dock stays as it shows: apps that didn't fit leave it, so none comes in by itself when
+     * one is removed, and those not on the TV go last, so installing one doesn't push yours out.
+     */
+    private void keepDock() {
+        if (dockTiles.size() < DOCK_MAX) return;
+        List<String> list = new ArrayList<>();
+        for (View t : dockTiles) list.add(((App) t.getTag()).pkg);
+        List<String> left = new ArrayList<>(Arrays.asList(dockApps));
+        left.removeAll(list);
+        for (App a : allApps) left.remove(a.pkg);
+        list.addAll(left);
+        if (list.equals(Arrays.asList(dockApps))) return;
+        dockApps = list.toArray(new String[0]);
+        saveDock();
+    }
+
     private void removeFromDock(String pkg) {
+        keepDock();
         int i = shownIndex(pkg);
         List<String> list = new ArrayList<>(Arrays.asList(dockApps));
         list.remove(pkg);
@@ -2141,11 +2164,9 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "The dock is full: remove an app from it first", Toast.LENGTH_LONG).show();
             return;
         }
-        // The dock as it is, then those not on the TV: installing one later doesn't push yours out.
-        List<String> list = new ArrayList<>();
-        for (View t : dockTiles) list.add(((App) t.getTag()).pkg);
+        List<String> list = new ArrayList<>(Arrays.asList(dockApps));
+        list.remove(pkg);
         list.add(pkg);
-        for (String p : dockApps) if (!list.contains(p)) list.add(p);
         dockApps = list.toArray(new String[0]);
         saveDock();
         closeSheet(false);

@@ -83,12 +83,11 @@ final class SelfUpdate {
         if (running) return;
         running = true;
         listener = status;
-        boolean ask = status != null; // chosen by the user, who is there to answer
         ctx.getSharedPreferences("self_update", Context.MODE_PRIVATE).edit()
                 .putLong("checked", System.currentTimeMillis()).apply();
         new Thread(() -> {
             try {
-                report(check(ctx, ask));
+                report(check(ctx));
             } catch (AdbNotAllowed e) {
                 report("Allow debugging on the TV");
             } catch (Exception e) {
@@ -113,7 +112,7 @@ final class SelfUpdate {
     private static final String OWN_BUILD = "Own build, can't update";
 
     /** Returns the final status; an update in progress ends this process before it returns. */
-    private static String check(Context ctx, boolean ask) throws Exception {
+    private static String check(Context ctx) throws Exception {
         report("Checking…");
         PackageInfo self = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
         JSONObject release = new JSONObject(new String(get(LATEST), StandardCharsets.UTF_8));
@@ -141,7 +140,8 @@ final class SelfUpdate {
         SharedPreferences prefs = ctx.getSharedPreferences("self_update", Context.MODE_PRIVATE);
         if (tag.equals(prefs.getString("other_key", null))) return OWN_BUILD;
         try {
-            LocalAdb.checkTrusted(ctx, ask); // before the download, not after
+            // Before the download, not after. Asks if the user chose this, and so is there to answer.
+            LocalAdb.checkTrusted(ctx, !automatic());
         } catch (LocalAdb.NotTrusted | ConnectException e) {
             throw new AdbNotAllowed();
         }
