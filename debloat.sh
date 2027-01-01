@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Turns off the TV's preinstalled apps that Luno doesn't need, over adb. Nothing is deleted from the
-# TV: disabled apps stay installed, and removed apps stay in the system image, so --restore brings
-# every one back (one you installed yourself isn't in it, so it's disabled instead). Apps the TV
-# doesn't have are skipped.
+# Turns off the TV's preinstalled apps that Luno doesn't need, over adb. Disabled apps stay installed
+# and removed apps stay in the system image, so --restore brings them back. Only an app that came from
+# the Play Store is deleted: get it back from there. Apps the TV doesn't have are skipped.
 #   ./debloat.sh            disable and remove the apps listed below
 #   ./debloat.sh --dry-run  show what would change, change nothing
 #   ./debloat.sh --restore  enable and reinstall them all again
@@ -35,7 +34,8 @@ DISABLE=(
 )
 
 # Removed for the user: gone from the TV but kept in the system image (pm uninstall --user 0). One
-# that isn't in the image (from the Play Store) is disabled, as removing it would delete it.
+# that isn't in the image is deleted with its data if the Play Store installed it, as it can come back
+# from there, else (an APK installed by hand) only disabled.
 REMOVE=(
   com.netflix.ninja                         # Netflix
   au.com.stan.and                           # Stan
@@ -68,7 +68,8 @@ sh true >/dev/null || { echo "Can't reach $TV: turn on network debugging and all
 ALL=$(sh pm list packages -u)      # every package in the system, removed ones included
 ON=$(sh pm list packages -e)       # installed and enabled
 INSTALLED=$(sh pm list packages)   # installed for the user
-SYSTEM=$(sh pm list packages -s)   # of those, in the system image
+SYSTEM=$(sh pm list packages -s -u)   # in the system image, removed ones included
+PLAY=$(sh pm list packages -i | sed -n 's/ *installer=com\.android\.vending$//p')   # from the Play Store
 has() { grep -qxF "package:$1" <<<"$2"; }
 
 if [ "$MODE" != restore ] && has com.google.android.apps.tv.launcherx "$ON" \
@@ -101,9 +102,12 @@ done
 for p in "${REMOVE[@]}"; do
   has "$p" "$ALL" || continue
   if [ "$MODE" = restore ]; then
-    if ! has "$p" "$INSTALLED"; then run "reinstall $p" cmd package install-existing --user 0 "$p"
-    elif ! has "$p" "$ON"; then run "enable $p" pm enable --user 0 "$p"; fi
+    if has "$p" "$INSTALLED"; then has "$p" "$ON" || run "enable $p" pm enable --user 0 "$p"
+    elif has "$p" "$SYSTEM"; then run "reinstall $p" cmd package install-existing --user 0 "$p"
+    else echo "$p was deleted: install it again from the Play Store"; fi
+  elif ! has "$p" "$INSTALLED"; then continue
   elif has "$p" "$SYSTEM"; then run "remove $p" pm uninstall -k --user 0 "$p"
+  elif has "$p" "$PLAY"; then run "delete $p (from the Play Store)" pm uninstall --user 0 "$p"
   elif has "$p" "$ON"; then run "disable $p" pm disable-user --user 0 "$p"
   fi
 done

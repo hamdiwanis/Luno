@@ -336,7 +336,7 @@ footer a{color:var(--muted)}
 <pre><button class="copy" type="button">Copy</button>adb connect 192.168.1.20:5555
 adb install luno-1.3.apk
 adb shell cmd package set-home-activity --user 0 app.luno.home/.MainActivity</pre></div>
-      <div class="step"><h3>Turn off the stock home</h3><p>Google TV has no home picker, so the stock launcher has to step aside. <code>debloat.sh</code> in the repo does it, along with the TV's promotions and preloaded apps, and can undo it all.</p>
+      <div class="step"><h3>Turn off the stock home</h3><p>Google TV has no home picker, so the stock launcher has to step aside. <code>debloat.sh</code> in the repo does it, along with the TV's promotions and preloaded apps, and can undo it. Only apps on its list that came from the Play Store are deleted: get them back from there.</p>
 <pre><button class="copy" type="button">Copy</button>TV=192.168.1.20:5555 ./debloat.sh --dry-run   <span class="c"># see what would change</span>
 TV=192.168.1.20:5555 ./debloat.sh             <span class="c"># do it (--restore to undo)</span></pre></div>
     </div>
