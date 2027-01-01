@@ -43,7 +43,8 @@ about 16 MB of its own memory on Home and 12 MB while another app is in front.
 
 The Features menu, network name, sleep timer, background limit and updates use the TV's own adb (network debugging on
 `127.0.0.1:5555`). The first time, the TV asks "Allow USB debugging?" for Luno's key: tick
-**Always allow** and press **Allow**.
+**Always allow** and press **Allow**. After a no, Luno doesn't ask again by itself until it restarts;
+choosing something in Features that needs it does.
 
 ## Download
 
@@ -71,6 +72,9 @@ and optimised with R8 (`proguard-rules.pro`; `build/mapping.txt` maps crash trac
 ./build.sh                                  # build build/luno.apk
 TV=192.168.1.20:5555 ./build.sh --install   # install on the TV and make it the home screen
 ```
+
+A build of your own is signed with your key (`debug.keystore`, made on the first build: keep it), so
+it can't take the releases here: Features > Luno says so, and you update it by building again.
 
 On Google TV, disable the stock launcher (and `com.google.android.tungsten.setupwraith`) so the
 Home button opens Luno. `debloat.sh` does that for you.

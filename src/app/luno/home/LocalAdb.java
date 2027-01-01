@@ -3,6 +3,7 @@ package app.luno.home;
 import android.content.Context;
 import android.util.Base64;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -20,6 +21,7 @@ import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPublicKey;
+import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
@@ -39,6 +41,13 @@ final class LocalAdb {
     /** DER prefix of a SHA-1 DigestInfo: adbd's token is signed as if it were a SHA-1 hash. */
     private static final byte[] SHA1_PREFIX = {0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03,
             0x02, 0x1a, 0x05, 0x00, 0x04, 0x14};
+    /** The longest message adbd may send (its own limit): anything more isn't adbd. */
+    private static final int MAX_MESSAGE = 1024 * 1024;
+
+    /** Background calls run one at a time, so two at the first start don't make the TV ask twice. */
+    private static final Object BACKGROUND = new Object();
+    /** The TV has asked "Allow network debugging?" since Luno started. */
+    private static volatile boolean asked;
 
     private LocalAdb() { }
 
@@ -51,6 +60,25 @@ final class LocalAdb {
     }
 
     /**
+     * As shell(), for what Luno does on its own (the network's name, the background limit): makes the
+     * TV ask only if mayAsk (Home is on screen), and once at most until Luno restarts, so a "no" isn't
+     * asked again and again. What the user chooses in a menu always asks.
+     */
+    static String background(Context ctx, String command, boolean mayAsk) throws Exception {
+        synchronized (BACKGROUND) {
+            try (Conn c = connect(ctx, mayAsk && !asked)) {
+                c.open("shell:" + command);
+                return c.readToClose();
+            }
+        }
+    }
+
+    /** Fails unless the TV's adb is on and trusts Luno; with ask, makes the TV ask if it doesn't yet. */
+    static void checkTrusted(Context ctx, boolean ask) throws Exception {
+        connect(ctx, ask).close();
+    }
+
+    /**
      * Installs an APK as the shell user, with no prompt (streams it to "cmd package install").
      * Only over a connection the TV already trusts: never asks "Allow network debugging?", since
      * this runs in the background. Returns pm's output ("Success" when it worked).
@@ -59,21 +87,21 @@ final class LocalAdb {
         try (Conn c = connect(ctx, false); InputStream data = new FileInputStream(apk)) {
             c.open("exec:cmd package install -S " + apk.length());
             byte[] buf = new byte[Math.min(c.maxData, 64 * 1024)];
-            StringBuilder output = new StringBuilder();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
             for (int n; (n = data.read(buf)) > 0; ) {
                 send(c.out, WRTE, 1, c.remote, Arrays.copyOf(buf, n));
                 while (true) { // each write waits for its OKAY; pm may write meanwhile
                     Msg m = read(c.in);
                     if (m.cmd == OKAY) break;
-                    if (m.cmd == CLSE) return output.toString();
+                    if (m.cmd == CLSE) return text(output);
                     if (m.cmd == WRTE) c.ack(m, output);
                 }
             }
-            return output.append(c.readToClose()).toString();
+            return text(output) + c.readToClose();
         }
     }
 
-    /** The TV doesn't trust Luno's key yet (and wasn't asked to). */
+    /** The TV doesn't trust Luno's key (not asked yet, or not allowed). */
     static final class NotTrusted extends IOException { }
 
     /** An authenticated connection to the TV's adbd, with at most one stream open. */
@@ -92,27 +120,33 @@ final class LocalAdb {
             }
         }
 
-        void ack(Msg m, StringBuilder output) throws IOException {
-            output.append(new String(m.data, StandardCharsets.UTF_8));
+        void ack(Msg m, ByteArrayOutputStream output) throws IOException {
+            output.write(m.data);
             send(out, OKAY, 1, m.arg0, new byte[0]);
         }
 
         String readToClose() throws IOException {
-            StringBuilder output = new StringBuilder();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
             while (true) {
                 Msg m = read(in);
                 if (m.cmd == WRTE) ack(m, output);
-                else if (m.cmd == CLSE) return output.toString();
+                else if (m.cmd == CLSE) return text(output);
             }
         }
 
         @Override public void close() throws IOException { socket.close(); }
     }
 
+    /** Decoded only once whole: a packet can end in the middle of a letter. */
+    private static String text(ByteArrayOutputStream b) {
+        return new String(b.toByteArray(), StandardCharsets.UTF_8);
+    }
+
     /** Connects and authenticates; without allowPrompt, fails rather than make the TV ask. */
     private static Conn connect(Context ctx, boolean allowPrompt) throws Exception {
         KeyPair key = key(ctx);
         Conn c = new Conn();
+        boolean signed = false, waited = false;
         try {
             c.socket.connect(new InetSocketAddress("127.0.0.1", 5555), 3000);
             c.socket.setSoTimeout(60_000); // long enough to accept the TV's prompt the first time
@@ -120,7 +154,6 @@ final class LocalAdb {
             c.out = c.socket.getOutputStream();
 
             send(c.out, CNXN, 0x01000000, 4096, "host::luno\0".getBytes(StandardCharsets.UTF_8));
-            boolean signed = false;
             while (true) {
                 Msg m = read(c.in);
                 if (m.cmd == CNXN) { c.maxData = m.arg1; return c; }
@@ -129,6 +162,7 @@ final class LocalAdb {
                     send(c.out, AUTH, AUTH_SIGNATURE, 0, sign(key, m.data));
                     signed = true;
                 } else if (allowPrompt) {
+                    asked = waited = true;
                     send(c.out, AUTH, AUTH_RSAPUBLICKEY, 0, publicKey(key));
                 } else {
                     throw new NotTrusted();
@@ -136,7 +170,7 @@ final class LocalAdb {
             }
         } catch (Exception e) {
             c.close();
-            throw e;
+            throw waited ? new NotTrusted() : e; // a "no", or nobody answered
         }
     }
 
@@ -163,7 +197,9 @@ final class LocalAdb {
         m.cmd = h.getInt();
         m.arg0 = h.getInt();
         m.arg1 = h.getInt();
-        m.data = new byte[h.getInt()];
+        int length = h.getInt();
+        if (length < 0 || length > MAX_MESSAGE) throw new IOException("not an adb message");
+        m.data = new byte[length];
         in.readFully(m.data);
         return m;
     }
@@ -201,8 +237,10 @@ final class LocalAdb {
         File priv = new File(ctx.getFilesDir(), "adbkey"), pub = new File(ctx.getFilesDir(), "adbkey.pub");
         KeyFactory kf = KeyFactory.getInstance("RSA");
         if (priv.exists() && pub.exists()) {
-            return new KeyPair(kf.generatePublic(new X509EncodedKeySpec(Files.readAllBytes(pub.toPath()))),
-                    kf.generatePrivate(new PKCS8EncodedKeySpec(Files.readAllBytes(priv.toPath()))));
+            try {
+                return new KeyPair(kf.generatePublic(new X509EncodedKeySpec(Files.readAllBytes(pub.toPath()))),
+                        kf.generatePrivate(new PKCS8EncodedKeySpec(Files.readAllBytes(priv.toPath()))));
+            } catch (InvalidKeySpecException cutShort) { } // the TV lost power while saving it: a new one
         }
         KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
         g.initialize(2048);

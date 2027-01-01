@@ -9,19 +9,12 @@
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <!-- Hold OK on an app > Uninstall: the system's uninstall prompt. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- Every installed app is visible: an update to one with no TV screen (WebView, a keyboard)
+         isn't taken for a new app being installed, and Features finds the apps it switches. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-        </intent>
-        <package android:name="com.google.android.apps.mediashell" />
-        <package android:name="com.tcl.miracast" />
-        <package android:name="com.tcl.guard" />
-    </queries>
 
     <application
         android:label="Luno"

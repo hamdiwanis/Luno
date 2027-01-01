@@ -94,8 +94,12 @@ public class MainActivity extends Activity {
     private boolean photoLoaded;
 
     private ConnectivityManager.NetworkCallback netCallback;
+    /** The Wi-Fi network shown (null when offline or on Ethernet), and lookups of its name so far. */
     private String netKey;
+    private int ssidTries;
     private boolean ssidBusy;
+    /** Home is on screen: what it does through adb may make the TV ask to allow it. */
+    private boolean showing;
     private long processLimitAt;
     private Updates updates;
     /** Updates.version() when the cards of new installs were last laid out. */
@@ -124,6 +128,8 @@ public class MainActivity extends Activity {
     static final float DOCK_FOCUS = 1.1f, DOCK_GAP = 9f;
     /** Space under the dock, mirrored above the top bar; and the top bar's height. */
     static final float DOCK_BOTTOM = 32f, BAR_H = 36f;
+    /** Room for the time and the longest date, and a gap after them. */
+    static final float CLOCK_W = 300f;
 
     static final class App {
         String pkg, label;
@@ -181,6 +187,7 @@ public class MainActivity extends Activity {
         int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
         if (boot != getPreferences(MODE_PRIVATE).getInt("boot", -2)) {
             getPreferences(MODE_PRIVATE).edit().putInt("boot", boot).apply();
+            SleepTimer.set(this, 0); // its alarm went with the restart
             if (SystemClock.elapsedRealtime() < 90_000L) handler.postDelayed(powerOnTask, 2000);
         }
         watchNetwork();
@@ -191,6 +198,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        showing = true;
         IntentFilter tf = new IntentFilter(Intent.ACTION_TIME_TICK);
         tf.addAction(Intent.ACTION_TIME_CHANGED);
         tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -210,6 +218,8 @@ public class MainActivity extends Activity {
             buildApps();
         }
         reapplyProcessLimit();
+        if (ssidTries == SSID_TRIES) ssidTries = 0; // no name yet: debugging may be allowed by now
+        updateNet();
         if (popup == null && (listMode ? !sheetTiles.contains(getCurrentFocus()) : sheet.getVisibility() != View.VISIBLE)) {
             focusDock(lastDockIndex);
         }
@@ -225,6 +235,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        showing = false;
         try { unregisterReceiver(tick); } catch (Exception ignored) { }
         handler.removeCallbacks(nextPhotoTask);
     }
@@ -233,10 +244,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        endMove();
         releasePhoto();
         hideGlow();
+        washRun++; // washes still being drawn are dropped too
         washCache.clear();
         if (!listMode && sheet.getVisibility() == View.VISIBLE) {
+            closeMenus(); // an app's menu goes with its card
             sheet.setVisibility(View.GONE);
             homeContent(true);
         }
@@ -261,9 +275,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        homePressed = true; // a chooser closing now doesn't bring the Features menu back
-        dismissPopup();
-        homePressed = false;
+        closeMenus();
+        endMove();
         if (!listMode && sheet.getVisibility() == View.VISIBLE) closeSheet(false);
         focusDock(0);
     }
@@ -289,7 +302,11 @@ public class MainActivity extends Activity {
         @Override public void onReceive(Context c, Intent i) { updateClock(); }
     };
     private final BroadcastReceiver packages = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) { buildApps(); }
+        @Override public void onReceive(Context c, Intent i) {
+            // Every app is visible to Luno: changes to those with no TV screen don't touch Home.
+            String pkg = i.getData() == null ? null : i.getData().getSchemeSpecificPart();
+            if (pkg == null || shown(pkg) || getPackageManager().getLeanbackLaunchIntentForPackage(pkg) != null) buildApps();
+        }
     };
     /** TV on: open the power-on app. TV off: a sleep timer has nothing left to do. */
     private final BroadcastReceiver screen = new BroadcastReceiver() {
@@ -346,6 +363,10 @@ public class MainActivity extends Activity {
         this.clockBox = clockBox;
 
         topBar = buildTopBar();
+        // A device or a longer network name came up: the two sides may not fit over the dock now.
+        topBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol) root.post(this::alignTopBar);
+        });
         root.addView(topBar, lp(-2, dp(BAR_H), Gravity.END | Gravity.TOP, 0, dp(DOCK_BOTTOM), dp(59), 0));
 
         // The dock: compact and floating, bottom centre. Its padding comes from the focus lift, so a
@@ -387,11 +408,16 @@ public class MainActivity extends Activity {
         topBar.setLayoutParams(tl);
     }
 
-    /** The top bar's left and right edges follow the dock's first and last cards. */
+    /**
+     * The top bar's left and right edges follow the dock's first and last cards. With few apps in the
+     * dock there's no room for both sides there: they stand at the screen's margins instead.
+     */
     private void alignTopBar() {
-        if (listMode || dock.getChildCount() == 0 || topBar == null) return;
+        if (listMode || topBar == null || root.getWidth() == 0) return;
         int left = dock.getLeft() + dock.getPaddingLeft();
         int right = root.getWidth() - (dock.getRight() - dock.getPaddingRight());
+        int room = root.getWidth() - left - right;
+        if (dockTiles.isEmpty() || room < dp(CLOCK_W) + topBar.getWidth()) left = right = dp(59);
         FrameLayout.LayoutParams cl = (FrameLayout.LayoutParams) clockBox.getLayoutParams();
         FrameLayout.LayoutParams tl = (FrameLayout.LayoutParams) topBar.getLayoutParams();
         if (cl.leftMargin == left && tl.rightMargin == right) return;
@@ -434,6 +460,8 @@ public class MainActivity extends Activity {
         chip.addView(netIcon, new LinearLayout.LayoutParams(dp(18), dp(18)));
         netName = text(14, sansMedium(), Color.WHITE);
         netName.setSingleLine(true);
+        netName.setEllipsize(TextUtils.TruncateAt.END);
+        netName.setMaxWidth(dp(160));
         chip.addView(netName, llp(-2, -2, dp(8), 0, 0, 0));
         wifiChip = chip;
         focusable(chip, dp(18), () -> launch(new Intent(Settings.ACTION_WIFI_SETTINGS)), netIcon, netName);
@@ -452,7 +480,8 @@ public class MainActivity extends Activity {
             v.setNextFocusUpId(v.getId());
             v.setOnKeyListener((view, code, ev) -> {
                 if (code == KeyEvent.KEYCODE_DPAD_DOWN && ev.getAction() == KeyEvent.ACTION_DOWN) {
-                    focusDock(lastDockIndex);
+                    if (!listMode && dockTiles.isEmpty()) openSheet(); // no dock: straight to the apps
+                    else focusDock(lastDockIndex);
                     return true;
                 }
                 return false;
@@ -575,7 +604,7 @@ public class MainActivity extends Activity {
             for (App a : fresh) byPkg.put(a.pkg, a);
         }
         List<App> inDock = new ArrayList<>();
-        for (String p : dockApps) if (byPkg.containsKey(p)) inDock.add(byPkg.remove(p));
+        for (String p : dockApps) if (inDock.size() < DOCK_MAX && byPkg.containsKey(p)) inDock.add(byPkg.remove(p));
         List<App> rest = new ArrayList<>();
         for (String p : appsFirst) if (byPkg.containsKey(p)) rest.add(byPkg.remove(p));
         List<App> others = new ArrayList<>(byPkg.values());
@@ -597,6 +626,9 @@ public class MainActivity extends Activity {
             t.setNextFocusRightId(dockTiles.get(Math.min(dockTiles.size() - 1, i + 1)).getId());
             t.setNextFocusUpId(featuresBtn.getId());
         }
+
+        dock.setVisibility(listMode || dockTiles.isEmpty() ? View.GONE : View.VISIBLE);
+        if (dockTiles.isEmpty()) alignTopBar(); // else when the dock is laid out
 
         if (listMode) {
             // Everything in one list: the saved order, else the dock first and then the rest.
@@ -626,6 +658,9 @@ public class MainActivity extends Activity {
         }
         releaseSheet();
         if (sheet.getVisibility() == View.VISIBLE) buildSheet(sheetApps);
+        // The app being moved was removed, or the last app of the open sheet went.
+        if (movingPkg != null && (movingInSheet ? sheetIndex(movingPkg) : shownIndex(movingPkg)) < 0) endMove();
+        if (!listMode && sheetTiles.isEmpty() && sheet.getVisibility() == View.VISIBLE) closeSheet(false);
         lastDockIndex = Math.min(lastDockIndex, Math.max(0, dockTiles.size() - 1));
         if (hadPkg != null) {
             List<View> tiles = hadDock ? dockTiles : sheetTiles;
@@ -635,6 +670,11 @@ public class MainActivity extends Activity {
             if (again != null) again.requestFocus();
         }
         showUpdates();
+    }
+
+    /** The app has a card (or would have one: the sheet's are built when it opens). */
+    private boolean shown(String pkg) {
+        return shownIndex(pkg) >= 0 || sheetIndex(pkg) >= 0;
     }
 
     /** Apps being installed that aren't on the TV yet (not updates, not hidden ones). */
@@ -993,8 +1033,6 @@ public class MainActivity extends Activity {
         if (listMode) {
             handler.removeCallbacks(nextPhotoTask);
             releasePhoto();
-            root.setBackgroundColor(0xFF0E1013);
-            dock.setVisibility(View.GONE);
             // One title above the grid: the focused app's name, large.
             sheetTitle.setVisibility(View.VISIBLE);
             sheetTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
@@ -1023,7 +1061,6 @@ public class MainActivity extends Activity {
             sl.bottomMargin = 0;
             sheet.setBackgroundColor(0xFA0E1013);
             sl.topMargin = dp(84);
-            dock.setVisibility(View.VISIBLE);
             dock.post(this::alignTopBar);
             homeContent(true);
             nextPhoto();
@@ -1062,6 +1099,8 @@ public class MainActivity extends Activity {
     /** ~130 KB each, a dozen apps at most: kept while Home shows, dropped in onStop. */
     private final java.util.Map<String, Bitmap> washCache = new java.util.HashMap<>();
     private boolean washRendering;
+    /** Goes up when Home is left: the washes being drawn then aren't wanted any more. */
+    private volatile int washRun;
 
     /**
      * Draws the washes of every app in the list on one background thread, the focused app first,
@@ -1083,18 +1122,21 @@ public class MainActivity extends Activity {
                     ? ((android.graphics.drawable.BitmapDrawable) art).getBitmap() : null);
         }
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        int sw = dm.widthPixels, sh = dm.heightPixels;
+        int sw = dm.widthPixels, sh = dm.heightPixels, run = washRun;
         Thread t = new Thread(() -> {
-            for (int i = 0; i < todo.size(); i++) {
+            for (int i = 0; i < todo.size() && run == washRun; i++) {
                 Bitmap g = Glow.render(banners.get(i), 0, 0, sw, sh);
                 String pkg = todo.get(i).pkg;
                 runOnUiThread(() -> {
-                    if (g == null || !listMode) return;
+                    if (g == null || !listMode || run != washRun) return;
                     washCache.put(pkg, g);
-                    if (pkg.equals(glowPkg) && glowShown == null) crossfadeGlow(g, pkg);
+                    if (pkg.equals(glowPkg)) crossfadeGlow(g, pkg);
                 });
             }
-            runOnUiThread(() -> washRendering = false);
+            runOnUiThread(() -> {
+                washRendering = false;
+                if (run != washRun) settleGlow(); // back on Home before this ended: draw them again
+            });
         }, "wash");
         t.setPriority(Thread.MIN_PRIORITY);
         t.start();
@@ -1187,7 +1229,10 @@ public class MainActivity extends Activity {
             if (!sheetTiles.isEmpty()) sheetTiles.get(0).requestFocus();
             return;
         }
-        if (dockTiles.isEmpty()) return;
+        if (dockTiles.isEmpty()) {
+            featuresBtn.requestFocus();
+            return;
+        }
         dockTiles.get(Math.max(0, Math.min(i, dockTiles.size() - 1))).requestFocus();
     }
 
@@ -1312,7 +1357,7 @@ public class MainActivity extends Activity {
                 if (b != null) b.recycle();
             }
         }
-        root.setBackgroundColor(Color.BLACK);
+        root.setBackgroundColor(listMode ? 0xFF0E1013 : Color.BLACK);
     }
 
     /**
@@ -1408,11 +1453,10 @@ public class MainActivity extends Activity {
             cm.registerDefaultNetworkCallback(netCallback);
         } catch (Exception e) {
             netCallback = null;
-        }
-        updateNet();
+        } // shown from onResume
     }
 
-    /** Wi-Fi icon and the network's name; the name is read through adb once per network (Location is off). */
+    /** Wi-Fi icon and the network's name; the name is read through adb (Location is off), until it's found. */
     private void updateNet() {
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
         Network n = cm.getActiveNetwork();
@@ -1431,25 +1475,36 @@ public class MainActivity extends Activity {
         }
         netIcon.setImageResource(R.drawable.ic_wifi);
         String key = String.valueOf(n);
-        if (key.equals(netKey) || ssidBusy) return;
-        if (netName.getText().length() == 0 || "Offline".contentEquals(netName.getText())) netName.setText("Wi-Fi");
+        if (!key.equals(netKey)) { // another network: its name isn't known yet
+            netKey = key;
+            ssidTries = 0;
+            netName.setText("Wi-Fi");
+        }
+        if (ssidBusy || ssidTries >= SSID_TRIES) return;
         ssidBusy = true;
+        ssidTries++;
+        boolean mayAsk = showing;
         new Thread(() -> {
             String ssid = null;
             try {
-                Matcher m = Pattern.compile("connected to \"(.*)\"").matcher(LocalAdb.shell(this, "cmd wifi status"));
+                Matcher m = Pattern.compile("connected to \"(.*)\"").matcher(LocalAdb.background(this, "cmd wifi status", mayAsk));
                 if (m.find()) ssid = m.group(1);
             } catch (Exception ignored) { }
             String found = ssid;
             runOnUiThread(() -> {
                 ssidBusy = false;
-                if (found != null) {
+                if (!key.equals(netKey)) { // the TV changed network meanwhile
+                    updateNet();
+                } else if (found != null) {
                     netName.setText(found);
-                    netKey = key;
+                    ssidTries = SSID_FOUND;
                 }
             });
         }, "ssid").start();
     }
+
+    /** Lookups of a network's name each time Home shows, until it's found (adb may be off or not allowed). */
+    private static final int SSID_TRIES = 3, SSID_FOUND = 100;
 
     // ---------------------------------------------------------------- background limit
 
@@ -1461,7 +1516,7 @@ public class MainActivity extends Activity {
         processLimitAt = now;
         new Thread(() -> {
             try {
-                LocalAdb.shell(this, "device_config put activity_manager max_cached_processes " + limit);
+                LocalAdb.background(this, "device_config put activity_manager max_cached_processes " + limit, true);
             } catch (Exception e) {
                 processLimitAt = 0; // try again next time Home shows
             }
@@ -1474,6 +1529,7 @@ public class MainActivity extends Activity {
 
     /** The Features menu (top bar, or the remote's Menu key); focus starts on the given row. */
     private void showFeatures(int focusRow) {
+        endMove(); // the Menu key while an app is being moved
         String[] pkgs = getResources().getStringArray(R.array.feature_packages);
         String[] labels = getResources().getStringArray(R.array.feature_labels);
         LinearLayout list = panel();
@@ -1521,9 +1577,7 @@ public class MainActivity extends Activity {
         section(list, "Luno", false);
         String version = "Version " + SelfUpdate.version(this);
         menuRow(list, rows, version + "  ·  Check for updates", r -> {
-            if (!SelfUpdate.checkNow(this, status -> runOnUiThread(() -> r.setText(version + "  ·  " + status)))) {
-                r.setText(version + "  ·  Checking…");
-            }
+            SelfUpdate.checkNow(this, status -> runOnUiThread(() -> r.setText(version + "  ·  " + status)));
         });
         linkRows(rows);
         showMenu(pw, width);
@@ -1532,7 +1586,7 @@ public class MainActivity extends Activity {
 
     /** Rows of the Features menu, in order (to come back to the same row after a chooser). */
     private static final int ROW_HIDDEN = 2, ROW_POWER_ON = 3, ROW_SLEEP = 4;
-    private boolean homePressed;
+    private boolean closing;
 
     /** A small grey heading over a group of menu rows, with a thin line above all but the first. */
     private void section(LinearLayout list, String title, boolean first) {
@@ -1625,7 +1679,11 @@ public class MainActivity extends Activity {
             pw.setContentView(scroll);
             pw.setHeight(room);
         }
-        pw.setOnDismissListener(() -> { popup = null; anchor.requestFocus(); });
+        pw.setOnDismissListener(() -> {
+            popup = null;
+            // Opened with the Menu key over the apps sheet: the focus is still in it, not behind it.
+            if (listMode || sheet.getVisibility() != View.VISIBLE) anchor.requestFocus();
+        });
         popup = pw;
         pw.showAsDropDown(anchor, anchor.getWidth() - width, dp(12));
     }
@@ -1665,7 +1723,7 @@ public class MainActivity extends Activity {
         showMenu(pw, width);
         pw.setOnDismissListener(() -> { // Back: to the menu (Home: closed)
             popup = null;
-            if (!homePressed) showFeatures(backToRow);
+            if (!closing) showFeatures(backToRow);
         });
         rows.get(Math.max(0, selected)).requestFocus();
     }
@@ -1684,13 +1742,14 @@ public class MainActivity extends Activity {
     private void choosePowerOnApp() {
         String p = getPreferences(MODE_PRIVATE).getString("power_on", "");
         List<String> labels = new ArrayList<>(Arrays.asList("Stay on Home", "Last used app"));
+        List<App> apps = allApps; // as listed here, whatever installs while it's open
         int selected = p.isEmpty() ? 0 : p.equals("last") ? 1 : 0;
-        for (int i = 0; i < allApps.size(); i++) {
-            labels.add(allApps.get(i).label);
-            if (allApps.get(i).pkg.equals(p)) selected = i + 2;
+        for (int i = 0; i < apps.size(); i++) {
+            labels.add(apps.get(i).label);
+            if (apps.get(i).pkg.equals(p)) selected = i + 2;
         }
         showChooser("Open when the TV turns on", labels, selected, ROW_POWER_ON, i -> {
-            String v = i == 0 ? "" : i == 1 ? "last" : allApps.get(i - 2).pkg;
+            String v = i == 0 ? "" : i == 1 ? "last" : apps.get(i - 2).pkg;
             getPreferences(MODE_PRIVATE).edit().putString("power_on", v).apply();
         });
     }
@@ -1726,10 +1785,36 @@ public class MainActivity extends Activity {
         showChooser(left == 0 ? "Turn the TV off after" : "Turn the TV off after (" + left + " min left now)",
                 labels, left == 0 ? 0 : -1, ROW_SLEEP, i -> {
                     SleepTimer.set(this, SLEEP_MINUTES[i]);
+                    sleepChoice++;
                     if (SLEEP_MINUTES[i] > 0) {
                         Toast.makeText(this, "The TV turns off in " + labels.get(i), Toast.LENGTH_SHORT).show();
+                        checkSleepAllowed();
                     }
                 });
+    }
+
+    /** Goes up each time the sleep timer is set or turned off. */
+    private int sleepChoice;
+
+    /** The timer turns the TV off through its adb: if that isn't allowed, say so now, not at night. */
+    private void checkSleepAllowed() {
+        int choice = sleepChoice;
+        new Thread(() -> {
+            try {
+                LocalAdb.checkTrusted(this, true);
+                Thread.sleep(1000); // the TV saves the key just after
+                LocalAdb.checkTrusted(this, false); // "Allow" without "Always allow" won't last till then
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (choice != sleepChoice) return; // set again since, and checked again
+                    SleepTimer.set(this, 0);
+                    Toast.makeText(this, e instanceof java.net.ConnectException
+                            ? "Sleep timer off: turn on network debugging, then set it again"
+                            : "Sleep timer off: set it again and tick Always allow when the TV asks",
+                            Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "sleep-check").start();
     }
 
     // ---------------------------------------------------------------- hidden apps
@@ -1926,6 +2011,9 @@ public class MainActivity extends Activity {
     }
 
     private void startMove(String pkg) {
+        movingInSheet = sheet.getVisibility() == View.VISIBLE;
+        int i = movingInSheet ? sheetIndex(pkg) : shownIndex(pkg);
+        if (i < 0) return; // uninstalled while its menu was open
         movingPkg = pkg;
         if (moveHint == null) {
             moveHint = text(15, sansMedium(), Color.WHITE);
@@ -1934,7 +2022,6 @@ public class MainActivity extends Activity {
             root.addView(moveHint, lp(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0,
                     dp(DOCK_BOTTOM + DOCK_TILE_H + 2 * (DOCK_GAP + DOCK_TILE_H * (DOCK_FOCUS - 1f) / 2f) + 14)));
         }
-        movingInSheet = sheet.getVisibility() == View.VISIBLE;
         if (movingInSheet) {
             moveHint.setVisibility(View.GONE); // the dock's hint, not this one
             if (sheetHint == null) {
@@ -1943,13 +2030,11 @@ public class MainActivity extends Activity {
                 sheet.addView(sheetHint, lp(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, dp(36)));
             }
             sheetHint.setVisibility(View.VISIBLE);
-            int i = sheetIndex(pkg);
-            if (i >= 0) sheetTiles.get(i).requestFocus();
+            sheetTiles.get(i).requestFocus();
             return;
         }
         moveHint.setVisibility(View.VISIBLE);
-        int i = shownIndex(pkg);
-        if (i >= 0) dockTiles.get(i).requestFocus();
+        dockTiles.get(i).requestFocus();
     }
 
     private int sheetIndex(String pkg) {
@@ -1980,13 +2065,14 @@ public class MainActivity extends Activity {
     }
 
     private boolean moveKey(int code, KeyEvent ev) {
+        boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER;
+        boolean arrow = code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN;
+        if (!ok && !arrow) return false; // Back ends the move (onBackPressed); other keys do what they do
         if (ev.getAction() != KeyEvent.ACTION_DOWN) return true;
         if (movingInSheet) {
-            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
-                    || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
-                return moveInSheet(code);
-            }
-            if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) endMove();
+            if (arrow) return moveInSheet(code);
+            endMove();
             return true;
         }
         if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -2004,10 +2090,7 @@ public class MainActivity extends Activity {
             dockTiles.get(to).requestFocus();
             return true;
         }
-        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
-                || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
-            endMove();
-        }
+        endMove(); // OK, Up or Down
         return true;
     }
 
@@ -2105,6 +2188,13 @@ public class MainActivity extends Activity {
     private void dismissPopup() {
         if (popup != null) popup.dismiss();
         popup = null;
+    }
+
+    /** Closes what's open for good: a chooser doesn't go back to the Features menu. */
+    private void closeMenus() {
+        closing = true;
+        dismissPopup();
+        closing = false;
     }
 
     private static String featureText(String label, boolean on) {

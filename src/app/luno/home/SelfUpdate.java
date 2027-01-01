@@ -12,6 +12,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -24,13 +25,16 @@ import java.util.regex.Pattern;
 /**
  * Luno's own updates, from the latest GitHub release, installed with no prompt through the TV's
  * adb (as the Features switches are). Checked when another app comes in front, at most every six
- * hours, so Home restarting with the new version is never on screen. Does nothing unless network
- * debugging already trusts Luno; never asks.
+ * hours, so Home restarting with the new version is never on screen. That check does nothing unless
+ * network debugging already trusts Luno, and never asks; Features > Luno does ask.
  */
 final class SelfUpdate {
     private static final String LATEST = "https://api.github.com/repos/hamdiwanis/Luno/releases/latest";
     private static final long EVERY_MS = 6 * 60 * 60 * 1000L;
-    private static volatile boolean running;
+    private static boolean running;
+    /** Who hears the running check's steps, and the last one. */
+    private static Consumer<String> listener;
+    private static String step;
 
     private SelfUpdate() { }
 
@@ -39,15 +43,19 @@ final class SelfUpdate {
         Context ctx = context.getApplicationContext();
         SharedPreferences prefs = ctx.getSharedPreferences("self_update", Context.MODE_PRIVATE);
         if (Math.abs(System.currentTimeMillis() - prefs.getLong("checked", 0)) < EVERY_MS) return;
-        start(ctx, status -> { });
+        start(ctx, null);
     }
 
     /**
      * Features > Luno: checks now and reports each step as a short status ("Checking…", "Up to
-     * date", "Installing 1.4…"), on a background thread. Returns false if a check is already running.
+     * date", "Installing 1.4…"), on a background thread. Joins the automatic check if one is running.
      */
-    static boolean checkNow(Context context, Consumer<String> status) {
-        return start(context.getApplicationContext(), status);
+    static synchronized void checkNow(Context context, Consumer<String> status) {
+        if (!running) start(context.getApplicationContext(), status);
+        else {
+            listener = status;
+            if (step != null) status.accept(step);
+        }
     }
 
     /** This Luno's version, as in the release names ("1.3"). */
@@ -59,31 +67,45 @@ final class SelfUpdate {
         }
     }
 
-    private static synchronized boolean start(Context ctx, Consumer<String> status) {
-        if (running) return false;
+    private static synchronized void report(String s) {
+        step = s;
+        if (listener != null) listener.accept(s);
+    }
+
+    private static synchronized void done() {
+        running = false;
+        listener = null;
+        step = null;
+    }
+
+    private static synchronized void start(Context ctx, Consumer<String> status) {
+        if (running) return;
         running = true;
+        listener = status;
+        boolean ask = status != null; // chosen by the user, who is there to answer
         ctx.getSharedPreferences("self_update", Context.MODE_PRIVATE).edit()
                 .putLong("checked", System.currentTimeMillis()).apply();
         new Thread(() -> {
             try {
-                status.accept(check(ctx, status));
+                report(check(ctx, ask));
             } catch (AdbNotAllowed e) {
-                status.accept("Allow debugging on the TV, then try again");
+                report("Allow debugging on the TV");
             } catch (Exception e) {
                 // Offline, GitHub busy: the automatic check tries again later.
-                status.accept("Couldn't check, try again later");
+                report("Couldn't check, try again later");
             } finally {
-                running = false;
+                done();
             }
         }, "luno-update").start();
-        return true;
     }
 
     private static final class AdbNotAllowed extends Exception { }
 
+    private static final String OWN_BUILD = "Own build, can't update";
+
     /** Returns the final status; an update in progress ends this process before it returns. */
-    private static String check(Context ctx, Consumer<String> status) throws Exception {
-        status.accept("Checking…");
+    private static String check(Context ctx, boolean ask) throws Exception {
+        report("Checking…");
         PackageInfo self = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
         JSONObject release = new JSONObject(new String(get(LATEST), StandardCharsets.UTF_8));
         String tag = release.getString("tag_name");
@@ -103,21 +125,29 @@ final class SelfUpdate {
         // Release notes end with "SHA-256 of <apk>: <hex>": the file must match it.
         Matcher m = name == null ? null : Pattern.compile("SHA-256 of " + Pattern.quote(name)
                 + ":\\s*([0-9a-fA-F]{64})").matcher(release.optString("body"));
-        if (m == null || !m.find()) return "Version " + tag.replaceAll("^[vV]", "") + " has no APK to install";
+        if (m == null || !m.find()) return tag.replaceAll("^[vV]", "") + " has no APK to install";
 
         String next = tag.replaceAll("^[vV]", "");
-        status.accept("Downloading " + next + "…");
+        // A Luno built and signed by someone else can't take the release: found out once per release.
+        SharedPreferences prefs = ctx.getSharedPreferences("self_update", Context.MODE_PRIVATE);
+        if (tag.equals(prefs.getString("other_key", null))) return OWN_BUILD;
+        try {
+            LocalAdb.checkTrusted(ctx, ask); // before the download, not after
+        } catch (LocalAdb.NotTrusted | ConnectException e) {
+            throw new AdbNotAllowed();
+        }
+        report("Downloading " + next + "…");
         File apk = new File(ctx.getCacheDir(), "update.apk");
         try {
             byte[] data = get(url);
             if (!hex(MessageDigest.getInstance("SHA-256").digest(data)).equals(m.group(1).toLowerCase(Locale.ROOT))) {
-                return "Download of " + next + " didn't match, not installed";
+                return next + " didn't match its hash";
             }
             try (OutputStream out = new FileOutputStream(apk)) { out.write(data); }
             PackageInfo info = ctx.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
             if (info == null || !ctx.getPackageName().equals(info.packageName)
                     || info.getLongVersionCode() <= self.getLongVersionCode()) return "Up to date";
-            status.accept("Installing " + next + "…");
+            report("Installing " + next + "…");
             // Android checks the signature matches the installed Luno. Replacing Luno ends this
             // process; Home comes back as the new version.
             String out;
@@ -125,6 +155,10 @@ final class SelfUpdate {
                 out = LocalAdb.install(ctx, apk);
             } catch (LocalAdb.NotTrusted e) {
                 throw new AdbNotAllowed();
+            }
+            if (out.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
+                prefs.edit().putString("other_key", tag).apply();
+                return OWN_BUILD;
             }
             return out.contains("Success") ? "Updated to " + next : "Couldn't install " + next;
         } finally {

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Luno's settings. Edit, then run build.sh with the install option. -->
 <resources>
-    <!-- The dock, left to right. Apps that aren't installed are skipped. -->
+    <!-- The dock, left to right. Apps that aren't installed are skipped; the first 6 that are show. -->
     <string-array name="dock_apps">
         <item>app.tvo.player</item>
         <item>app.tvo.nativetv</item>
@@ -30,8 +30,7 @@
         <item>com.techgenius.tvoslauncher</item>
     </string-array>
 
-    <!-- The Features menu: apps switched on and off through the TV's adb. Also list each in the
-         manifest's <queries>. -->
+    <!-- The Features menu: apps switched on and off through the TV's adb. -->
     <string-array name="feature_packages">
         <item>com.google.android.apps.mediashell</item>
         <item>com.tcl.miracast</item>

@@ -46,7 +46,7 @@ public final class SleepTimer extends BroadcastReceiver {
         PendingResult result = goAsync();
         Context app = c.getApplicationContext();
         new Thread(() -> {
-            try { LocalAdb.shell(app, "input keyevent KEYCODE_SLEEP"); } catch (Exception ignored) { }
+            try { LocalAdb.background(app, "input keyevent KEYCODE_SLEEP", false); } catch (Exception ignored) { }
             result.finish();
         }, "sleep").start();
     }
