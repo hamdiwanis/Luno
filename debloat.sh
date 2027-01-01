@@ -74,10 +74,16 @@ if [ "$MODE" != restore ] && has com.google.android.apps.tv.launcherx "$ON" \
   exit 1
 fi
 
-changed=0
+changed=0 failed=0
 run() { # <description> <command...>
-  local what="$1"; shift
-  if [ "$MODE" = dry ]; then echo "would $what"; else echo "$what"; sh "$@" >/dev/null; fi
+  local what="$1" out; shift
+  if [ "$MODE" = dry ]; then echo "would $what"
+  elif out=$(sh "$@" 2>&1); then echo "$what"
+  else # some TVs protect an app: say so and go on with the rest
+    echo "couldn't $what: $(grep -m1 -E 'Exception: |^Failure' <<<"$out" || echo "the TV refused")" >&2
+    failed=$((failed + 1))
+    return 0
+  fi
   changed=$((changed + 1))
 }
 
@@ -98,5 +104,6 @@ for p in "${REMOVE[@]}"; do
   fi
 done
 
-[ "$changed" -gt 0 ] || { echo "Nothing to change."; exit 0; }
+[ "$((changed + failed))" -gt 0 ] || { echo "Nothing to change."; exit 0; }
 [ "$MODE" = dry ] && echo "$changed apps would change." || echo "Done: $changed apps changed."
+[ "$failed" -eq 0 ] || { echo "$failed apps couldn't be changed (see above)." >&2; exit 1; }
