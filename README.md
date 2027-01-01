@@ -93,11 +93,12 @@ TV=192.168.1.20:5555 ./debloat.sh             # disable and remove those apps
 TV=192.168.1.20:5555 ./debloat.sh --restore   # bring every one of them back
 ```
 
-Nothing is deleted from the TV: disabled apps stay installed and removed apps stay in the system
-image, so `--restore` (or a factory reset) brings them back. Apps the TV doesn't have are skipped,
-and one the TV won't let go of is reported and left as it is, so it is safe to run again. Edit the `DISABLE` and `REMOVE` lists at the top of the script to keep
-an app you use. Chromecast, screen mirroring and TV Guard aren't in it: switch them in Luno's
-Features menu.
+Nothing is deleted from the TV: disabled apps stay installed (so do the apps on the list that came
+from the Play Store, which are only disabled) and removed apps stay in the system image, so
+`--restore` (or a factory reset) brings them back. Apps the TV doesn't have are skipped, and one the
+TV won't let go of is reported and left as it is, so it is safe to run again. Edit the `DISABLE` and
+`REMOVE` lists at the top of the script to keep an app you use. Chromecast, screen mirroring and TV
+Guard aren't in it: switch them in Luno's Features menu.
 
 ## Settings
 
